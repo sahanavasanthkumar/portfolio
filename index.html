@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Folio — Convert & Summarize Documents</title>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mammoth@1.6.0/mammoth.browser.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+<script>
+  // sanity check — surfaces missing libraries instead of failing silently later
+  window.addEventListener('load', ()=>{
+    const missing = [];
+    if(typeof pdfjsLib === 'undefined') missing.push('pdf.js');
+    if(typeof mammoth === 'undefined') missing.push('mammoth.js');
+    if(typeof XLSX === 'undefined') missing.push('xlsx');
+    if(typeof window.jspdf === 'undefined') missing.push('jsPDF');
+    if(typeof docx === 'undefined') missing.push('docx');
+    if(missing.length){
+      const banner = document.createElement('div');
+      banner.style.cssText = 'position:sticky;top:0;z-index:99;background:#B3431E;color:#fff;padding:10px 16px;font-family:monospace;font-size:13px;text-align:center;';
+      banner.textContent = 'Could not load: ' + missing.join(', ') + '. Check your internet connection and refresh — these libraries are required for conversion.';
+      document.body.prepend(banner);
+    }
+  });
+</script>
+<style>
+  :root{
+    --paper: #F4F0E6;
+    --paper-dim: #EAE3D2;
+    --ink: #1F2A37;
+    --ink-soft: #4B5A6B;
+    --stamp: #B3431E;
+    --stamp-dark: #8C3416;
+    --gold: #A6802E;
+    --line: #D8CFB8;
+    --white: #FFFDF8;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font-family: 'Iowan Old Style','Georgia',serif;
+    background-image:
+      radial-gradient(circle at 20% 10%, rgba(166,128,46,0.06), transparent 40%),
+      radial-gradient(circle at 90% 80%, rgba(179,67,30,0.06), transparent 40%);
+  }
+  .util{font-family:'Courier New',monospace;letter-spacing:.04em;}
+  header{
+    padding:56px 8vw 32px;
+    border-bottom:2px solid var(--ink);
+    position:relative;
+  }
+  .eyebrow{
+    font-family:'Courier New',monospace;
+    text-transform:uppercase;
+    letter-spacing:.25em;
+    font-size:12px;
+    color:var(--stamp-dark);
+    margin-bottom:10px;
+  }
+  h1{
+    font-size:clamp(40px,6vw,72px);
+    margin:0 0 8px;
+    font-weight:700;
+    line-height:0.95;
+  }
+  h1 em{
+    font-style:italic;
+    color:var(--stamp);
+  }
+  .lede{
+    max-width:560px;
+    color:var(--ink-soft);
+    font-size:18px;
+    line-height:1.5;
+  }
+  .stamp-mark{
+    position:absolute;
+    right:8vw;
+    top:50px;
+    width:108px;
+    height:108px;
+    border:3px solid var(--stamp);
+    border-radius:50%;
+    color:var(--stamp);
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    transform:rotate(-12deg);
+    font-family:'Courier New',monospace;
+    font-size:11px;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+    line-height:1.3;
+    opacity:.85;
+  }
+  main{padding:40px 8vw 100px; max-width:1100px; margin:0 auto;}
+
+  nav.tabs{
+    display:flex;
+    flex-wrap:wrap;
+    gap:0;
+    border-bottom:2px solid var(--ink);
+    margin-bottom:0;
+  }
+  .tab{
+    padding:14px 20px;
+    background:var(--paper-dim);
+    border:1px solid var(--line);
+    border-bottom:none;
+    cursor:pointer;
+    font-family:'Courier New',monospace;
+    font-size:13px;
+    letter-spacing:.04em;
+    text-transform:uppercase;
+    color:var(--ink-soft);
+    transform:translateY(2px);
+    transition:all .15s ease;
+  }
+  .tab.active{
+    background:var(--white);
+    color:var(--ink);
+    border-color:var(--ink);
+    transform:translateY(0);
+    font-weight:700;
+  }
+  .tab:hover:not(.active){background:var(--white);}
+
+  .panel{
+    background:var(--white);
+    border:2px solid var(--ink);
+    border-top:none;
+    padding:40px;
+    display:none;
+  }
+  .panel.active{display:block;}
+
+  .drop{
+    border:2px dashed var(--gold);
+    background:repeating-linear-gradient(135deg, rgba(166,128,46,.03) 0 10px, transparent 10px 20px);
+    padding:48px 24px;
+    text-align:center;
+    cursor:pointer;
+    transition:border-color .15s, background .15s;
+    border-radius:2px;
+  }
+  .drop.dragover{border-color:var(--stamp); background:rgba(179,67,30,.06);}
+  .drop p{margin:6px 0;}
+  .drop .big{font-size:19px;font-weight:700;}
+  .drop .small{font-family:'Courier New',monospace;font-size:12px;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em;}
+  input[type=file]{display:none;}
+
+  .filerow{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    margin-top:18px;
+    padding:14px 18px;
+    border:1px solid var(--line);
+    background:var(--paper-dim);
+    font-size:14px;
+  }
+  .filerow .name{font-weight:700;}
+  .filerow .x{cursor:pointer;color:var(--stamp);font-family:'Courier New',monospace;}
+
+  button.go{
+    margin-top:24px;
+    background:var(--ink);
+    color:var(--white);
+    border:none;
+    padding:14px 28px;
+    font-family:'Courier New',monospace;
+    text-transform:uppercase;
+    letter-spacing:.1em;
+    font-size:13px;
+    cursor:pointer;
+    transition:background .15s;
+  }
+  button.go:hover{background:var(--stamp-dark);}
+  button.go:disabled{background:#999;cursor:not-allowed;}
+
+  .status{
+    margin-top:18px;
+    font-family:'Courier New',monospace;
+    font-size:13px;
+    color:var(--ink-soft);
+    min-height:18px;
+  }
+  .status.err{color:var(--stamp);}
+  .status.ok{color:#3E6B3F;}
+
+  .result{
+    margin-top:24px;
+    padding:20px;
+    border:1px solid var(--ink);
+    background:var(--paper-dim);
+    display:none;
+  }
+  .result.show{display:block;}
+  .result a.dl{
+    display:inline-block;
+    margin-top:10px;
+    background:var(--stamp);
+    color:var(--white);
+    text-decoration:none;
+    padding:10px 20px;
+    font-family:'Courier New',monospace;
+    font-size:13px;
+    letter-spacing:.06em;
+    text-transform:uppercase;
+  }
+  .result a.dl:hover{background:var(--stamp-dark);}
+
+  .summary-box{
+    white-space:pre-wrap;
+    line-height:1.6;
+    font-size:15.5px;
+    max-height:420px;
+    overflow:auto;
+    padding-right:6px;
+  }
+
+  .desc{color:var(--ink-soft); font-size:14px; margin-top:-4px; margin-bottom:22px;}
+
+  footer{
+    text-align:center;
+    padding:30px;
+    font-family:'Courier New',monospace;
+    font-size:12px;
+    color:var(--ink-soft);
+    border-top:1px solid var(--line);
+  }
+
+  @media(max-width:640px){
+    .stamp-mark{display:none;}
+    .panel{padding:24px;}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="eyebrow">// document press</div>
+  <h1>Folio<em>.</em></h1>
+  <p class="lede">Convert PDFs and Word files both ways, build spreadsheets from documents, and get a clean summary of anything you upload — all processed right here in your browser.</p>
+  <div class="stamp-mark">PROCESSED<br>ON DEVICE</div>
+</header>
+
+<main>
+  <nav class="tabs" id="tabs">
+    <div class="tab active" data-panel="pdf2word">PDF → Word</div>
+    <div class="tab" data-panel="pdf2excel">PDF → Excel</div>
+    <div class="tab" data-panel="word2pdf">Word → PDF</div>
+    <div class="tab" data-panel="word2excel">Word → Excel</div>
+    <div class="tab" data-panel="summarize">Summarize</div>
+  </nav>
+
+  <!-- PDF TO WORD -->
+  <section class="panel active" id="pdf2word">
+    <p class="desc">Pulls the text out of your PDF and lays it into a clean, editable .docx file.</p>
+    <div class="drop" data-accept=".pdf" data-target="pdf2word">
+      <p class="big">Drop a PDF here, or click to choose</p>
+      <p class="small">.pdf — stays on your device</p>
+    </div>
+    <input type="file" accept=".pdf" id="pdf2word-input">
+    <div class="filerow" style="display:none" id="pdf2word-filerow"></div>
+    <button class="go" id="pdf2word-go" disabled>Convert to Word</button>
+    <div class="status" id="pdf2word-status"></div>
+    <div class="result" id="pdf2word-result"></div>
+  </section>
+
+  <!-- PDF TO EXCEL -->
+  <section class="panel" id="pdf2excel">
+    <p class="desc">Extracts text line-by-line and any tab/space-aligned tables into spreadsheet rows. Works best on PDFs that already contain real tables, not scanned images.</p>
+    <div class="drop" data-accept=".pdf" data-target="pdf2excel">
+      <p class="big">Drop a PDF here, or click to choose</p>
+      <p class="small">.pdf — stays on your device</p>
+    </div>
+    <input type="file" accept=".pdf" id="pdf2excel-input">
+    <div class="filerow" style="display:none" id="pdf2excel-filerow"></div>
+    <button class="go" id="pdf2excel-go" disabled>Convert to Excel</button>
+    <div class="status" id="pdf2excel-status"></div>
+    <div class="result" id="pdf2excel-result"></div>
+  </section>
+
+  <!-- WORD TO PDF -->
+  <section class="panel" id="word2pdf">
+    <p class="desc">Renders your .docx content into a paginated PDF, preserving paragraphs and headings.</p>
+    <div class="drop" data-accept=".docx" data-target="word2pdf">
+      <p class="big">Drop a Word file here, or click to choose</p>
+      <p class="small">.docx — stays on your device</p>
+    </div>
+    <input type="file" accept=".docx" id="word2pdf-input">
+    <div class="filerow" style="display:none" id="word2pdf-filerow"></div>
+    <button class="go" id="word2pdf-go" disabled>Convert to PDF</button>
+    <div class="status" id="word2pdf-status"></div>
+    <div class="result" id="word2pdf-result"></div>
+  </section>
+
+  <!-- WORD TO EXCEL -->
+  <section class="panel" id="word2excel">
+    <p class="desc">Pulls paragraphs and table rows out of your Word file into an Excel workbook.</p>
+    <div class="drop" data-accept=".docx" data-target="word2excel">
+      <p class="big">Drop a Word file here, or click to choose</p>
+      <p class="small">.docx — stays on your device</p>
+    </div>
+    <input type="file" accept=".docx" id="word2excel-input">
+    <div class="filerow" style="display:none" id="word2excel-filerow"></div>
+    <button class="go" id="word2excel-go" disabled>Convert to Excel</button>
+    <div class="status" id="word2excel-status"></div>
+    <div class="result" id="word2excel-result"></div>
+  </section>
+
+  <!-- SUMMARIZE -->
+  <section class="panel" id="summarize">
+    <p class="desc">Upload a PDF or Word file and get a clear, concise summary of its contents.</p>
+    <div class="drop" data-accept=".pdf,.docx" data-target="summarize">
+      <p class="big">Drop a PDF or Word file here, or click to choose</p>
+      <p class="small">.pdf or .docx</p>
+    </div>
+    <input type="file" accept=".pdf,.docx" id="summarize-input">
+    <div class="filerow" style="display:none" id="summarize-filerow"></div>
+    <button class="go" id="summarize-go" disabled>Summarize</button>
+    <div class="status" id="summarize-status"></div>
+    <div class="result" id="summarize-result">
+      <div class="summary-box" id="summary-text"></div>
+    </div>
+  </section>
+</main>
+
+<footer>FOLIO — files are processed locally in your browser and are never uploaded to a server, except text sent for the Summarize feature.</footer>
+
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+
+// ---- Tab switching ----
+document.querySelectorAll('.tab').forEach(t=>{
+  t.addEventListener('click', ()=>{
+    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
+    t.classList.add('active');
+    document.getElementById(t.dataset.panel).classList.add('active');
+  });
+});
+
+// ---- File state ----
+const state = {};
+
+function setupDrop(panelId){
+  const drop = document.querySelector(`.drop[data-target="${panelId}"]`);
+  const input = document.getElementById(`${panelId}-input`);
+  const filerow = document.getElementById(`${panelId}-filerow`);
+  const goBtn = document.getElementById(`${panelId}-go`);
+  const status = document.getElementById(`${panelId}-status`);
+
+  drop.addEventListener('click', ()=> input.click());
+  drop.addEventListener('dragover', e=>{e.preventDefault(); drop.classList.add('dragover');});
+  drop.addEventListener('dragleave', ()=> drop.classList.remove('dragover'));
+  drop.addEventListener('drop', e=>{
+    e.preventDefault();
+    drop.classList.remove('dragover');
+    if(e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+  });
+  input.addEventListener('change', e=>{
+    if(e.target.files.length) handleFile(e.target.files[0]);
+  });
+
+  function handleFile(file){
+    state[panelId] = file;
+    filerow.style.display = 'flex';
+    filerow.innerHTML = `<span class="name">${file.name}</span><span class="x" data-clear="${panelId}">remove ✕</span>`;
+    goBtn.disabled = false;
+    status.textContent = '';
+    status.className = 'status';
+    document.getElementById(`${panelId}-result`)?.classList.remove('show');
+    filerow.querySelector('[data-clear]').addEventListener('click', ()=>{
+      delete state[panelId];
+      filerow.style.display = 'none';
+      goBtn.disabled = true;
+      input.value = '';
+    });
+  }
+}
+['pdf2word','pdf2excel','word2pdf','word2excel','summarize'].forEach(setupDrop);
+
+function setStatus(panelId, msg, type){
+  const s = document.getElementById(`${panelId}-status`);
+  s.textContent = msg;
+  s.className = 'status' + (type ? ' '+type : '');
+}
+
+function downloadBlob(blob, filename){
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+
+// ---- PDF text extraction ----
+async function extractPdfText(file){
+  const buf = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({data: buf}).promise;
+  const pages = [];
+  for(let i=1;i<=pdf.numPages;i++){
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    // group items into lines by y-position
+    const lines = {};
+    content.items.forEach(item=>{
+      const y = Math.round(item.transform[5]);
+      if(!lines[y]) lines[y] = [];
+      lines[y].push(item.str);
+    });
+    const sortedY = Object.keys(lines).map(Number).sort((a,b)=>b-a);
+    const pageLines = sortedY.map(y => lines[y].join(' ').replace(/\s+/g,' ').trim()).filter(l=>l.length);
+    pages.push(pageLines);
+  }
+  return pages; // array of pages, each array of lines
+}
+
+// ---- PDF -> Word ----
+document.getElementById('pdf2word-go').addEventListener('click', async ()=>{
+  const file = state['pdf2word'];
+  if(!file) return;
+  setStatus('pdf2word','Reading PDF…');
+  try{
+    const pages = await extractPdfText(file);
+    setStatus('pdf2word','Building document…');
+    const { Document, Packer, Paragraph, TextRun } = docx;
+    const children = [];
+    pages.forEach((lines, idx)=>{
+      lines.forEach(line=>{
+        children.push(new Paragraph({ children:[new TextRun(line)] }));
+      });
+      if(idx < pages.length-1){
+        children.push(new Paragraph({ children:[new TextRun({text:'', break:1})] }));
+      }
+    });
+    if(children.length===0) children.push(new Paragraph("(No extractable text found in this PDF — it may be a scanned image.)"));
+    const doc = new Document({ sections: [{ properties:{}, children }] });
+    const blob = await Packer.toBlob(doc);
+    const name = file.name.replace(/\.pdf$/i,'') + '.docx';
+    downloadBlob(blob, name);
+    setStatus('pdf2word','Done — downloaded ' + name, 'ok');
+  }catch(err){
+    console.error(err);
+    setStatus('pdf2word','Something went wrong: ' + err.message, 'err');
+  }
+});
+
+// ---- PDF -> Excel ----
+document.getElementById('pdf2excel-go').addEventListener('click', async ()=>{
+  const file = state['pdf2excel'];
+  if(!file) return;
+  setStatus('pdf2excel','Reading PDF…');
+  try{
+    const pages = await extractPdfText(file);
+    setStatus('pdf2excel','Building spreadsheet…');
+    const rows = [];
+    pages.forEach((lines, pIdx)=>{
+      lines.forEach(line=>{
+        // split on 2+ spaces or tabs to approximate columns
+        const cells = line.split(/\s{2,}|\t/).map(c=>c.trim()).filter(c=>c.length);
+        rows.push(cells.length>1 ? cells : [line]);
+      });
+    });
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const out = XLSX.write(wb, {bookType:'xlsx', type:'array'});
+    const blob = new Blob([out], {type:'application/octet-stream'});
+    const name = file.name.replace(/\.pdf$/i,'') + '.xlsx';
+    downloadBlob(blob, name);
+    setStatus('pdf2excel','Done — downloaded ' + name, 'ok');
+  }catch(err){
+    console.error(err);
+    setStatus('pdf2excel','Something went wrong: ' + err.message, 'err');
+  }
+});
+
+// ---- Word -> PDF ----
+document.getElementById('word2pdf-go').addEventListener('click', async ()=>{
+  const file = state['word2pdf'];
+  if(!file) return;
+  setStatus('word2pdf','Reading Word file…');
+  try{
+    const buf = await file.arrayBuffer();
+    const result = await mammoth.extractRawText({arrayBuffer: buf});
+    const text = result.value;
+    setStatus('word2pdf','Building PDF…');
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({unit:'pt', format:'a4'});
+    const margin = 50;
+    const pageWidth = pdf.internal.pageSize.getWidth();
+    const pageHeight = pdf.internal.pageSize.getHeight();
+    const maxWidth = pageWidth - margin*2;
+    pdf.setFont('times','normal');
+    pdf.setFontSize(12);
+    const paragraphs = text.split(/\n+/);
+    let y = margin;
+    paragraphs.forEach(p=>{
+      if(!p.trim()){ y += 14; return; }
+      const lines = pdf.splitTextToSize(p, maxWidth);
+      lines.forEach(line=>{
+        if(y > pageHeight - margin){ pdf.addPage(); y = margin; }
+        pdf.text(line, margin, y);
+        y += 16;
+      });
+      y += 8;
+    });
+    const name = file.name.replace(/\.docx$/i,'') + '.pdf';
+    pdf.save(name);
+    setStatus('word2pdf','Done — downloaded ' + name, 'ok');
+  }catch(err){
+    console.error(err);
+    setStatus('word2pdf','Something went wrong: ' + err.message, 'err');
+  }
+});
+
+// ---- Word -> Excel ----
+document.getElementById('word2excel-go').addEventListener('click', async ()=>{
+  const file = state['word2excel'];
+  if(!file) return;
+  setStatus('word2excel','Reading Word file…');
+  try{
+    const buf = await file.arrayBuffer();
+    const result = await mammoth.extractRawText({arrayBuffer: buf});
+    const text = result.value;
+    setStatus('word2excel','Building spreadsheet…');
+    const lines = text.split(/\n+/).map(l=>l.trim()).filter(l=>l.length);
+    const rows = lines.map(line=>{
+      const cells = line.split(/\t|\s{2,}|\s\|\s/).map(c=>c.trim()).filter(c=>c.length);
+      return cells.length>1 ? cells : [line];
+    });
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const out = XLSX.write(wb, {bookType:'xlsx', type:'array'});
+    const blob = new Blob([out], {type:'application/octet-stream'});
+    const name = file.name.replace(/\.docx$/i,'') + '.xlsx';
+    downloadBlob(blob, name);
+    setStatus('word2excel','Done — downloaded ' + name, 'ok');
+  }catch(err){
+    console.error(err);
+    setStatus('word2excel','Something went wrong: ' + err.message, 'err');
+  }
+});
+
+// ---- Local extractive summarizer (no API/server required) ----
+const STOPWORDS = new Set("a,about,above,after,again,against,all,am,an,and,any,are,aren't,as,at,be,because,been,before,being,below,between,both,but,by,can't,cannot,could,couldn't,did,didn't,do,does,doesn't,doing,don't,down,during,each,few,for,from,further,had,hadn't,has,hasn't,have,haven't,having,he,he'd,he'll,he's,her,here,here's,hers,herself,him,himself,his,how,how's,i,i'd,i'll,i'm,i've,if,in,into,is,isn't,it,it's,its,itself,let's,me,more,most,mustn't,my,myself,no,nor,not,of,off,on,once,only,or,other,ought,our,ours,ourselves,out,over,own,same,shan't,she,she'd,she'll,she's,should,shouldn't,so,some,such,than,that,that's,the,their,theirs,them,themselves,then,there,there's,these,they,they'd,they'll,they're,they've,this,those,through,to,too,under,until,up,very,was,wasn't,we,we'd,we'll,we're,we've,were,weren't,what,what's,when,when's,where,where's,which,while,who,who's,whom,why,why's,with,won't,would,wouldn't,you,you'd,you'll,you're,you've,your,yours,yourself,yourselves".split(','));
+
+function summarizeText(text, sentenceCount){
+  const clean = text.replace(/\s+/g,' ').trim();
+  // split into sentences
+  let sentences = clean.match(/[^.!?]+[.!?]+(\s|$)/g) || [clean];
+  sentences = sentences.map(s=>s.trim()).filter(s=>s.split(' ').length > 4);
+  if(sentences.length <= sentenceCount) return sentences.join(' ');
+
+  // word frequency (excluding stopwords)
+  const freq = {};
+  sentences.forEach(s=>{
+    s.toLowerCase().match(/[a-z0-9']+/g)?.forEach(w=>{
+      if(!STOPWORDS.has(w) && w.length>2){
+        freq[w] = (freq[w]||0)+1;
+      }
+    });
+  });
+
+  // score each sentence: word-frequency score, with a slight boost for earlier sentences
+  const scored = sentences.map((s,idx)=>{
+    const words = s.toLowerCase().match(/[a-z0-9']+/g) || [];
+    let score = 0;
+    words.forEach(w=>{ if(freq[w]) score += freq[w]; });
+    score = words.length ? score/words.length : 0;
+    score += Math.max(0, (sentences.length - idx) / sentences.length) * 0.5; // light positional bias
+    return {s, idx, score};
+  });
+
+  scored.sort((a,b)=> b.score - a.score);
+  const top = scored.slice(0, sentenceCount).sort((a,b)=> a.idx - b.idx);
+  return top.map(t=>t.s).join(' ');
+}
+
+function keyTerms(text, count){
+  const freq = {};
+  (text.toLowerCase().match(/[a-z0-9']+/g) || []).forEach(w=>{
+    if(!STOPWORDS.has(w) && w.length>3){
+      freq[w] = (freq[w]||0)+1;
+    }
+  });
+  return Object.entries(freq).sort((a,b)=>b[1]-a[1]).slice(0,count).map(e=>e[0]);
+}
+
+document.getElementById('summarize-go').addEventListener('click', async ()=>{
+  const file = state['summarize'];
+  if(!file) return;
+  const resultBox = document.getElementById('summarize-result');
+  const textBox = document.getElementById('summary-text');
+  resultBox.classList.remove('show');
+  setStatus('summarize','Reading file…');
+  try{
+    let fullText = '';
+    if(/\.pdf$/i.test(file.name)){
+      const pages = await extractPdfText(file);
+      fullText = pages.map(p=>p.join('\n')).join('\n\n');
+    } else if(/\.docx$/i.test(file.name)){
+      const buf = await file.arrayBuffer();
+      const result = await mammoth.extractRawText({arrayBuffer: buf});
+      fullText = result.value;
+    } else {
+      throw new Error('Unsupported file type');
+    }
+    fullText = fullText.trim();
+    if(!fullText){
+      setStatus('summarize','No extractable text found in this file (it may be a scanned image).','err');
+      return;
+    }
+    setStatus('summarize','Summarizing…');
+    const wordCount = fullText.split(/\s+/).length;
+    const sentenceCount = Math.max(3, Math.min(8, Math.round(wordCount/250)));
+    const summary = summarizeText(fullText, sentenceCount);
+    const terms = keyTerms(fullText, 8);
+    textBox.innerHTML = `<div style="margin-bottom:14px;"><strong>${wordCount.toLocaleString()} words</strong> — key terms: ${terms.join(', ')}</div>` +
+      `<div>${summary}</div>`;
+    resultBox.classList.add('show');
+    setStatus('summarize','Done.', 'ok');
+  }catch(err){
+    console.error(err);
+    setStatus('summarize','Something went wrong: ' + err.message, 'err');
+  }
+});
+</script>
+
+</body>
+</html>
